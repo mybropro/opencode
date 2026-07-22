@@ -27,6 +27,9 @@ import { Database } from "@opencode-ai/core/database/database"
 import { Usage, type LLMEvent } from "@opencode-ai/llm"
 
 const DOOM_LOOP_THRESHOLD = 3
+// Max gap between model stream events before the stream is considered dead.
+// Guards against providers that drop a stream without a terminal/finish event.
+const STREAM_IDLE_TIMEOUT = "60 seconds"
 export type Result = "compact" | "stop" | "continue"
 
 export interface Handle {
@@ -637,7 +640,24 @@ const layer = Layer.effect(
             ctx.currentText = undefined
             ctx.reasoningMap = {}
             yield* status.set(ctx.sessionID, { type: "busy" })
-            const stream = llm.stream(streamInput)
+            // Guard against providers that drop a stream without a terminal
+            // event (e.g. xAI/grok sending keepalives but no finish). A healthy
+            // turn emits events continuously, so an event-idle gap this long
+            // means the stream is dead. Failing here routes into the existing
+            // retry/halt path so the turn finalizes and the loop exits, instead
+            // of hanging the session forever.
+            const stream = llm.stream(streamInput).pipe(
+              Stream.timeoutOrElse({
+                duration: STREAM_IDLE_TIMEOUT,
+                orElse: () =>
+                  Stream.failSync(
+                    () =>
+                      new Error(
+                        `Model stream stalled: no events for ${STREAM_IDLE_TIMEOUT} (dropped stream with no terminal event)`,
+                      ),
+                  ),
+              }),
+            )
 
             yield* stream.pipe(
               Stream.tap((event) => handleEvent(event)),
