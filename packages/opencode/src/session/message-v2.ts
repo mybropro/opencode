@@ -676,6 +676,19 @@ export function fromError(
         },
         { cause: e },
       ).toObject()
+    case e instanceof Error && e.message.includes("Model stream stalled"):
+      // Dropped provider streams (keepalives, no finish). Retryable so the
+      // processor can re-open the stream in-place; see SessionRetry.STREAM_STALL_*.
+      return new APIError(
+        {
+          message: e.message,
+          isRetryable: true,
+          metadata: {
+            code: "stream_stall",
+          },
+        },
+        { cause: e },
+      ).toObject()
     case APICallError.isInstance(e):
       const parsed = ProviderError.parseAPICallError({
         providerID: ctx.providerID,

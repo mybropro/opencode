@@ -34,6 +34,7 @@ import { SessionProcessor } from "./processor"
 import { Tool } from "@/tool/tool"
 import { Permission } from "@/permission"
 import { SessionStatus } from "./status"
+import { SessionRetry } from "./retry"
 import { LLM } from "./llm"
 import { Shell } from "@opencode-ai/core/shell"
 import { ShellID } from "@/tool/shell/id"
@@ -1083,6 +1084,9 @@ const layer = Layer.effect(
         const ctx = yield* InstanceState.context
         let structured: unknown
         let step = 0
+        // After in-place stall retries exhaust, inject at most one synthetic
+        // continue user message so the agent loop can resume without hanging.
+        let stallSyntheticResumes = 0
         const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
 
         while (true) {
@@ -1316,7 +1320,38 @@ const layer = Layer.effect(
               }
             }
 
-            if (result === "stop") return "break" as const
+            if (result === "stop") {
+              if (
+                SessionRetry.isStreamStall(handle.message.error) &&
+                stallSyntheticResumes < SessionRetry.STREAM_STALL_SYNTHETIC_RESUMES
+              ) {
+                stallSyntheticResumes++
+                yield* Effect.logInfo("auto-resume after stream stall", {
+                  "session.id": sessionID,
+                  messageID: handle.message.id,
+                  attempt: stallSyntheticResumes,
+                })
+                const resumeUser: SessionV1.User = {
+                  id: MessageID.ascending(),
+                  sessionID,
+                  role: "user",
+                  time: { created: Date.now() },
+                  agent: lastUser.agent,
+                  model: lastUser.model,
+                }
+                yield* sessions.updateMessage(resumeUser)
+                yield* sessions.updatePart({
+                  id: PartID.ascending(),
+                  messageID: resumeUser.id,
+                  sessionID,
+                  type: "text",
+                  text: SessionRetry.STREAM_STALL_CONTINUE_PROMPT,
+                  synthetic: true,
+                } satisfies SessionV1.TextPart)
+                return "continue" as const
+              }
+              return "break" as const
+            }
             if (result === "compact") {
               yield* compaction.create({
                 sessionID,

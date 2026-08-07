@@ -29,6 +29,14 @@ export const RETRY_JITTER_FACTOR = 0.25
 export const RETRY_MAX_DELAY_NO_HEADERS = 30_000 // 30 seconds
 export const RETRY_MAX_DELAY = 2_147_483_647 // max 32-bit signed integer for setTimeout
 export const RETRY_MAX_RETRIES = 5
+// xAI/grok (and others) can drop a stream without a finish event. In-place
+// retries are capped so a dead provider doesn't spin forever; the session loop
+// may then inject one synthetic continue prompt (see SessionPrompt.run).
+export const STREAM_STALL_CODE = "stream_stall"
+export const STREAM_STALL_MARKER = "Model stream stalled"
+export const STREAM_STALL_IN_PLACE_RETRIES = 1
+export const STREAM_STALL_SYNTHETIC_RESUMES = 1
+export const STREAM_STALL_CONTINUE_PROMPT = "Continue from where you left off."
 
 const RETRYABLE_MESSAGE_PATTERNS = [
   /429|500|502|503|504|524/i,
@@ -41,6 +49,20 @@ const RETRYABLE_MESSAGE_PATTERNS = [
 
 function cap(ms: number) {
   return Math.min(ms, RETRY_MAX_DELAY)
+}
+
+export function isStreamStall(error: unknown): boolean {
+  if (SessionV1.APIError.isInstance(error)) {
+    if (error.data.metadata?.code === STREAM_STALL_CODE) return true
+    return error.data.message.includes(STREAM_STALL_MARKER)
+  }
+  if (isRecord(error) && isRecord(error.data)) {
+    const metadata = error.data.metadata
+    if (isRecord(metadata) && metadata.code === STREAM_STALL_CODE) return true
+    if (typeof error.data.message === "string" && error.data.message.includes(STREAM_STALL_MARKER)) return true
+  }
+  if (error instanceof Error) return error.message.includes(STREAM_STALL_MARKER)
+  return typeof error === "string" && error.includes(STREAM_STALL_MARKER)
 }
 
 export function delay(attempt: number, error?: SessionV1.APIError, random = Math.random()) {
@@ -95,6 +117,9 @@ export function retryable(error: Err, provider: string) {
       !matchesRetryableMessage(error.data.responseBody)
     )
       return undefined
+    if (isStreamStall(error)) {
+      return { message: error.data.message }
+    }
     if (error.data.responseBody?.includes("FreeUsageLimitError")) {
       return {
         message: GO_UPSELL_MESSAGE,
@@ -190,6 +215,11 @@ export function policy(opts: {
       const retry = retryable(error, opts.provider)
       if (!retry) return Cause.done(meta.attempt)
       if (meta.attempt > RETRY_MAX_RETRIES) return Cause.done(meta.attempt)
+      // Stall recovery is budgeted: one in-place retry here, then the session
+      // loop may inject a synthetic continue prompt. Don't unbounded-retry stalls.
+      if (isStreamStall(error) && meta.attempt > STREAM_STALL_IN_PLACE_RETRIES) {
+        return Cause.done(meta.attempt)
+      }
       return Effect.gen(function* () {
         const wait = delay(meta.attempt, SessionV1.APIError.isInstance(error) ? error : undefined)
         const now = yield* Clock.currentTimeMillis

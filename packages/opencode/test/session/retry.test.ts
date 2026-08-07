@@ -4,7 +4,7 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import type { NamedError } from "@opencode-ai/core/util/error"
 import { APICallError } from "ai"
 import { setTimeout as sleep } from "node:timers/promises"
-import { Effect, Schedule, Schema } from "effect"
+import { Effect, Exit, Schedule, Schema } from "effect"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { SessionRetry } from "../../src/session/retry"
 import { MessageV2 } from "../../src/session/message-v2"
@@ -245,6 +245,56 @@ describe("session.retry.retryable", () => {
       message: "Provider response headers timed out after 10000ms",
     })
   })
+
+  test("maps stream stall errors to retryable APIError", () => {
+    const request = MessageV2.fromError(
+      new Error("Model stream stalled: no events for 60 seconds (dropped stream with no terminal event)"),
+      { providerID },
+    )
+    expect(SessionV1.APIError.isInstance(request)).toBe(true)
+    if (!SessionV1.APIError.isInstance(request)) throw new Error("expected APIError")
+    expect(request.data.isRetryable).toBe(true)
+    expect(request.data.metadata?.code).toBe(SessionRetry.STREAM_STALL_CODE)
+    expect(SessionRetry.isStreamStall(request)).toBe(true)
+    expect(SessionRetry.retryable(request, retryProvider)).toEqual({
+      message: request.data.message,
+    })
+  })
+
+  it.instance("policy allows one in-place stream stall retry then stops", () =>
+    Effect.gen(function* () {
+      const sessionID = SessionID.make("session-stall-retry-test")
+      const error = Schema.decodeUnknownSync(SessionV1.APIError.Schema)(
+        new SessionV1.APIError({
+          message: "Model stream stalled: no events for 60 seconds (dropped stream with no terminal event)",
+          isRetryable: true,
+          metadata: { code: SessionRetry.STREAM_STALL_CODE },
+        }).toObject(),
+      )
+      const status = yield* SessionStatus.Service
+      const step = yield* Schedule.toStepWithMetadata(
+        SessionRetry.policy({
+          provider: "test",
+          parse: Schema.decodeUnknownSync(SessionV1.APIError.Schema),
+          set: (info) =>
+            status.set(sessionID, {
+              type: "retry",
+              attempt: info.attempt,
+              message: info.message,
+              next: info.next,
+            }),
+        }),
+      )
+      const first = yield* Effect.exit(step(error))
+      expect(Exit.isSuccess(first)).toBe(true)
+      expect(yield* status.get(sessionID)).toMatchObject({
+        type: "retry",
+        attempt: 1,
+      })
+      const second = yield* Effect.exit(step(error))
+      expect(Exit.isFailure(second)).toBe(true)
+    }),
+  )
 
   test("retries websocket stream transport errors", () => {
     const request = MessageV2.fromError(
