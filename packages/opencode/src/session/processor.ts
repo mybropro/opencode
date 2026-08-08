@@ -29,7 +29,7 @@ import { Usage, type LLMEvent } from "@opencode-ai/llm"
 const DOOM_LOOP_THRESHOLD = 3
 // Max gap between model stream events before the stream is considered dead.
 // Guards against providers that drop a stream without a terminal/finish event.
-const STREAM_IDLE_TIMEOUT = "60 seconds"
+const STREAM_IDLE_TIMEOUT = "20 minutes"
 export type Result = "compact" | "stop" | "continue"
 
 export interface Handle {

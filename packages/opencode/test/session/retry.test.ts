@@ -248,7 +248,7 @@ describe("session.retry.retryable", () => {
 
   test("maps stream stall errors to retryable APIError", () => {
     const request = MessageV2.fromError(
-      new Error("Model stream stalled: no events for 60 seconds (dropped stream with no terminal event)"),
+      new Error("Model stream stalled: no events for 20 minutes (dropped stream with no terminal event)"),
       { providerID },
     )
     expect(SessionV1.APIError.isInstance(request)).toBe(true)
@@ -266,7 +266,7 @@ describe("session.retry.retryable", () => {
       const sessionID = SessionID.make("session-stall-retry-test")
       const error = Schema.decodeUnknownSync(SessionV1.APIError.Schema)(
         new SessionV1.APIError({
-          message: "Model stream stalled: no events for 60 seconds (dropped stream with no terminal event)",
+          message: "Model stream stalled: no events for 20 minutes (dropped stream with no terminal event)",
           isRetryable: true,
           metadata: { code: SessionRetry.STREAM_STALL_CODE },
         }).toObject(),
