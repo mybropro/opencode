@@ -3,6 +3,7 @@ import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { Image } from "@/image/image"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Cause, Deferred, Effect, Exit, Layer, Context, Scope, Schema } from "effect"
+import * as Sink from "effect/Sink"
 import * as Stream from "effect/Stream"
 import { Agent } from "@/agent/agent"
 import { Config } from "@/config/config"
@@ -27,9 +28,8 @@ import { Database } from "@opencode-ai/core/database/database"
 import { Usage, type LLMEvent } from "@opencode-ai/llm"
 
 const DOOM_LOOP_THRESHOLD = 3
-// Max gap between model stream events before the stream is considered dead.
-// Guards against providers that drop a stream without a terminal/finish event.
-const STREAM_IDLE_TIMEOUT = "20 minutes"
+// If the provider never emits a first stream event, treat the call as dead.
+const STREAM_FIRST_TOKEN_TIMEOUT = "10 seconds"
 export type Result = "compact" | "stop" | "continue"
 
 export interface Handle {
@@ -636,35 +636,31 @@ const layer = Layer.effect(
         ctx.shouldBreak = (yield* config.get()).experimental?.continue_loop_on_deny !== true
 
         return yield* Effect.gen(function* () {
-          yield* Effect.gen(function* () {
-            ctx.currentText = undefined
-            ctx.reasoningMap = {}
-            yield* status.set(ctx.sessionID, { type: "busy" })
-            // Guard against providers that drop a stream without a terminal
-            // event (e.g. xAI/grok sending keepalives but no finish). A healthy
-            // turn emits events continuously, so an event-idle gap this long
-            // means the stream is dead. Failing here routes into the existing
-            // retry/halt path so the turn finalizes and the loop exits, instead
-            // of hanging the session forever.
-            const stream = llm.stream(streamInput).pipe(
-              Stream.timeoutOrElse({
-                duration: STREAM_IDLE_TIMEOUT,
-                orElse: () =>
-                  Stream.failSync(
-                    () =>
-                      new Error(
-                        `Model stream stalled: no events for ${STREAM_IDLE_TIMEOUT} (dropped stream with no terminal event)`,
-                      ),
-                  ),
-              }),
-            )
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              ctx.currentText = undefined
+              ctx.reasoningMap = {}
+              yield* status.set(ctx.sessionID, { type: "busy" })
+              // Time only the wait for the first stream event. After that, long
+              // quiet gaps (tool rounds, thinking) are allowed. Failing here
+              // routes into the existing retry/halt path.
+              const [first, rest] = yield* Stream.peel(llm.stream(streamInput), Sink.take<StreamEvent>(1)).pipe(
+                Effect.timeoutOrElse({
+                  duration: STREAM_FIRST_TOKEN_TIMEOUT,
+                  orElse: () =>
+                    Effect.fail(
+                      new Error(`Model stream stalled: no first token for ${STREAM_FIRST_TOKEN_TIMEOUT}`),
+                    ),
+                }),
+              )
 
-            yield* stream.pipe(
-              Stream.tap((event) => handleEvent(event)),
-              Stream.takeUntil(() => ctx.needsCompaction),
-              Stream.runDrain,
-            )
-          }).pipe(
+              yield* Stream.concat(Stream.fromIterable(first), rest).pipe(
+                Stream.tap((event) => handleEvent(event)),
+                Stream.takeUntil(() => ctx.needsCompaction),
+                Stream.runDrain,
+              )
+            }),
+          ).pipe(
             Effect.onInterrupt(() =>
               Effect.gen(function* () {
                 aborted = true

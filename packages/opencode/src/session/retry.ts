@@ -29,9 +29,9 @@ export const RETRY_JITTER_FACTOR = 0.25
 export const RETRY_MAX_DELAY_NO_HEADERS = 30_000 // 30 seconds
 export const RETRY_MAX_DELAY = 2_147_483_647 // max 32-bit signed integer for setTimeout
 export const RETRY_MAX_RETRIES = 5
-// xAI/grok (and others) can drop a stream without a finish event. In-place
-// retries are capped so a dead provider doesn't spin forever; the session loop
-// may then inject one synthetic continue prompt (see SessionPrompt.run).
+// xAI/grok (and others) can accept a request and never emit a first token.
+// In-place retries are capped so a dead provider doesn't spin forever; the
+// session loop may then inject one synthetic continue prompt (see SessionPrompt.run).
 export const STREAM_STALL_CODE = "stream_stall"
 export const STREAM_STALL_MARKER = "Model stream stalled"
 export const STREAM_STALL_IN_PLACE_RETRIES = 1
