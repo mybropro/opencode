@@ -29,7 +29,7 @@ import { Usage, type LLMEvent } from "@opencode-ai/llm"
 
 const DOOM_LOOP_THRESHOLD = 3
 // If the provider never emits a first stream event, treat the call as dead.
-const STREAM_FIRST_TOKEN_TIMEOUT = "10 seconds"
+const STREAM_FIRST_TOKEN_TIMEOUT = "60 seconds"
 export type Result = "compact" | "stop" | "continue"
 
 export interface Handle {
